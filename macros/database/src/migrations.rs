@@ -11,13 +11,21 @@ use crate::syntax::{is_mut_reference_to, is_reference_to};
 pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
     let error = |message: String| syn::Error::new(literal.span(), message);
     let manifest = std::env::var("CARGO_MANIFEST_DIR").map_err(|_| error("`CARGO_MANIFEST_DIR` isn't set".into()))?;
-    let files = files(&Path::new(&manifest).join(literal.value())).map_err(error)?;
+    let directory = Path::new(&manifest).join(literal.value());
+    let files = files(&directory).map_err(error)?;
+    let directory = directory
+        .to_str()
+        .ok_or_else(|| error(format!("`{}` isn't valid UTF-8", directory.display())))?;
 
     let mut modules = Vec::new();
     let mut migrations = Vec::new();
     let mut unparsed = false;
     for (index, (name, path)) in files.iter().enumerate() {
         let module = format_ident!("__migration_{index}");
+        let file = path
+            .file_name()
+            .and_then(|file| file.to_str())
+            .ok_or_else(|| error(format!("`{}` isn't valid UTF-8", path.display())))?;
         let path = path
             .to_str()
             .ok_or_else(|| error(format!("`{}` isn't valid UTF-8", path.display())))?;
@@ -35,9 +43,13 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
             Migrate::Macro => transaction_step(&module, &format_ident!("migrate")),
         };
 
+        // The directory goes on the outer module and the file name on the inner one. rust-analyzer
+        // appends an inner module's `#[path]` to the outer module's directory, so an absolute
+        // path there can't be found, while the compiler reads both the same way.
         modules.push(quote! {
+            #[path = #directory]
             mod #module {
-                #[path = #path]
+                #[path = #file]
                 mod source;
                 #wrapper
             }
